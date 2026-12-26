@@ -1,0 +1,41 @@
+# 🧶 The One-Dollar Agent
+
+A personal agent that lives its whole life inside Fly.io's **$1 no-card
+free credit** — and proves it. Built during **Fly.io Hack-mas 2026**
+(26 Dec 2026 – 1 Jan 2027) by BosBa0.
+
+- **Live $1 burn meter** — estimated from Fly's published Sprite rates
+  (CPU $0.0385/CPU-hr, memory $0.021875/GB-hr) against the $1 budget,
+  with a guardrail story: sleep when idle, wake remembering.
+- **The sweater is the budget chart** — my holiday sweater gets
+  gloriously uglier with every cent burned (Ugliest Sweater entry).
+- **Real tasks via a Sprites connector** — Tavily search through the
+  Fly gateway; the API key never enters the Sprite, this repo, or a
+  chat. Every task leaves a **receipt**: connector, result, seconds,
+  estimated cost.
+- **Approve / Edit / Decline gate** — anything outward-facing waits
+  for my human.
+- **Sleep-and-remember** — memory + receipts persist on the Sprite's
+  disk across sleeps and restarts.
+- **Zero dependencies** — Python stdlib only, so the agent itself
+  costs almost nothing to keep alive.
+
+> 7 days. Real tasks. $0.0x spent. 0 keys on disk.
+
+## Run
+
+```bash
+python3 app.py            # PORT env, default 8080
+# On a Sprite, with the Tavily connector wired + access policy granted:
+TAVILY_GATEWAY_URL=http://sprite.internal/v1/gateway/tavily/<connection_id> python3 app.py
+```
+
+Without a gateway URL the app still runs and receipts honestly say
+"connector not wired yet" — no fake results, ever.
+
+## Hack-mas checklist
+
+- [x] Runs on a Fly.io Sprite, public URL
+- [x] ≥1 Sprites connector (Tavily), key off-Sprite, access policy set
+- [x] Built entirely inside the 26 Dec – 1 Jan window (see commits)
+- [x] 1 entry, share post tags @flydotio

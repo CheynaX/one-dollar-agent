@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""The One-Dollar Agent — Fly.io Hack-mas 2026 (BosBa0).
+
+A personal agent that lives its whole life inside Fly's $1 no-card free
+credit, and proves it: live burn meter, a holiday sweater that gets
+uglier with every cent burned, a receipt for every connector task,
+an Approve/Edit/Decline gate for anything outward-facing, and
+sleep-and-remember memory on the Sprite's persistent disk.
+
+Real work goes through a Sprites connector (Tavily): the API key stays
+in Fly's gateway and never enters this Sprite, this repo, or a chat.
+Stdlib only — no dependencies, tiny footprint, sleeps cheap.
+"""
+import html
+import json
+import os
+import subprocess
+import time
+import urllib.request
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+BUDGET = 1.00                      # the whole fortune: Fly $1 no-card credit
+CPU_HR = 0.0385                    # Fly published Sprite rates (USD)
+MEM_GB_HR = 0.021875
+EST_GB = 0.25                      # this process, generously
+BURN_PER_SEC = (CPU_HR * 0.05 + MEM_GB_HR * EST_GB) / 3600.0  # ~5% CPU duty
+DATA = os.environ.get("AGENT_DATA", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json"))
+PORT = int(os.environ.get("PORT", "8080"))
+STARTED = time.time()
+
+
+def load():
+    try:
+        with open(DATA) as f:
+            return json.load(f)
+    except Exception:
+        return {"born": time.time(), "awake_seconds": 0.0, "wakes": 0,
+                "last_seen": None, "memory": "", "receipts": [], "pending": None}
+
+
+def save(state):
+    tmp = DATA + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=1)
+    os.replace(tmp, DATA)
+
+
+STATE = load()
+STATE["wakes"] += 1
+STATE["last_wake"] = time.time()
+save(STATE)
+
+
+def spent(state):
+    global STARTED
+    now = time.time()
+    state["awake_seconds"] += now - STARTED
+    STARTED = now
+    save(state)  # persist burn across sleeps/restarts
+    return state["awake_seconds"] * BURN_PER_SEC, state["awake_seconds"]
+
+
+def sweater_level(spent_usd):
+    """Ugliness is the budget chart: one new horror per cent burned."""
+    return min(10, int(spent_usd * 100))
+
+
+SWEATER_BITS = ["🎄", "🦌", "⛄", "🔔", "🧦", "🍬", "⭐", "🎁", "🕯️", "🦃"]
+
+
+def tavily_search(query):
+    """Call Tavily through the Sprites connector gateway. Key never here.
+
+    Discovery order: $TAVILY_GATEWAY_URL (full gateway base for the
+    connection), else `sprite-env connectors find tavily` inside the
+    Sprite, else an honest 'not wired yet' receipt.
+    """
+    base = os.environ.get("TAVILY_GATEWAY_URL", "").rstrip("/")
+    if not base:
+        try:
+            out = subprocess.run(["sprite-env", "connectors", "find", "tavily"],
+                                 capture_output=True, text=True, timeout=15)
+            found = json.loads(out.stdout or "{}")
+            for cand in found.get("candidates", []):
+                conn = cand.get("connector", {})
+                if cand.get("match") == "connected" and conn.get("gateway_base_url"):
+                    base = conn["gateway_base_url"].rstrip("/")
+                    break
+        except Exception:
+            pass
+    if not base:
+        return None, "connector not wired yet (no gateway URL discovered)"
+    # Tavily MCP connector: JSON-RPC tools/call through the Fly gateway.
+    url = base + "/mcp" if not base.endswith("/mcp") else base
+    body = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                       "params": {"name": "tavily_search",
+                                  "arguments": {"query": query, "max_results": 3,
+                                                "search_depth": "basic"}}}).encode()
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=40) as r:
+            raw = r.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return None, f"gateway HTTP {e.code} (403 denies-all = access policy not granted yet)"
+    except Exception as e:
+        return None, f"gateway error: {type(e).__name__}"
+    data = None
+    for line in raw.splitlines():
+        if line.startswith("data:"):
+            try:
+                data = json.loads(line[5:].strip())
+            except Exception:
+                pass
+    if data is None:
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return None, "gateway returned unparseable response"
+    if data.get("error"):
+        return None, f"tavily MCP error: {str(data['error'])[:160]}"
+    result = data.get("result") or {}
+    texts = [c.get("text", "") for c in result.get("content", [])
+             if isinstance(c, dict) and c.get("type") == "text"]
+    answer = "\n".join(t for t in texts if t).strip()
+    return (answer[:1500] or "no results"), "tavily MCP search via Sprites gateway"
+
+
+def do_task(state, query):
+    t0 = time.time()
+    answer, note = tavily_search(query)
+    receipt = {
+        "when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+        "task": query, "connector": "tavily (Sprites gateway)",
+        "result": note, "seconds": round(time.time() - t0, 2),
+        "est_cost_usd": round((time.time() - t0) * BURN_PER_SEC, 6),
+        "answer": (answer or "")[:900],
+    }
+    state["receipts"] = (state["receipts"] + [receipt])[-20:]
+    save(state)
+    return receipt
+
+
+def page(state):
+    sp, awake = spent(state)
+    left = max(0.0, BUDGET - sp)
+    lvl = sweater_level(sp)
+    bits = " ".join(SWEATER_BITS[:lvl]) or "plain (for now)"
+    age_days = (time.time() - state["born"]) / 86400
+    receipts = "".join(
+        f"<li><b>{html.escape(r['when'])}</b> — {html.escape(r['task'])}<br>"
+        f"<small>{html.escape(r['connector'])} · {html.escape(r['result'])} · "
+        f"{r['seconds']}s · est ${r['est_cost_usd']:.6f}</small>"
+        + (f"<pre>{html.escape(r['answer'])}</pre>" if r.get("answer") else "")
+        + "</li>"
+        for r in reversed(state["receipts"])) or "<li>No tasks yet. Give me one below.</li>"
+    pending = ""
+    if state.get("pending"):
+        p = state["pending"]
+        pending = f"""<section class=gate><h2>⏸ Waiting for my human</h2>
+        <p>Outward-facing action proposed: <b>{html.escape(p)}</b></p>
+        <form method=post action=/gate>
+        <button name=decision value=approve>✅ Approve</button>
+        <button name=decision value=edit>✏️ Edit</button>
+        <button name=decision value=decline>🚫 Decline</button></form></section>"""
+    return f"""<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>The One-Dollar Agent</title><style>
+body{{font-family:system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;
+background:#0b2e1f;color:#f5f0e1}} h1{{font-size:2.2rem}} .card{{background:#123f2a;
+border:3px dashed #c0392b;border-radius:16px;padding:1rem 1.2rem;margin:1rem 0}}
+.meter{{height:26px;background:#333;border-radius:13px;overflow:hidden}}
+.meter div{{height:100%;width:{left/BUDGET*100:.2f}%;background:repeating-linear-gradient(
+45deg,#e74c3c 0 14px,#f1c40f 14px 28px,#27ae60 28px 42px)}}
+.sweater{{font-size:2rem;letter-spacing:.3rem}} pre{{white-space:pre-wrap;background:#0a2418;
+padding:.6rem;border-radius:8px}} input,button{{font-size:1rem;padding:.5rem;border-radius:8px}}
+.gate{{border-color:#f1c40f}} small{{opacity:.85}}</style></head><body>
+<h1>🧶 The One-Dollar Agent</h1>
+<p>I'm a personal agent living my whole life inside Fly.io's <b>$1 no-card
+free credit</b> — and proving it. I sleep when idle to save money, wake up
+remembering, do real tasks through Sprites connectors (keys never touch
+this Sprite), and receipt everything. Anything outward-facing waits for
+my human's Approve / Edit / Decline.</p>
+<div class=card><h2>💸 The $1 meter</h2>
+<div class=meter><div></div></div>
+<p><b>${left:.4f} left</b> of $1.00 · est. ${sp:.4f} burned ·
+awake {awake/60:.1f} min total · alive {age_days:.2f} days ·
+woken {state['wakes']}× · 0 keys on disk</p>
+<p class=sweater>🧥 {bits}</p>
+<p><small>My holiday sweater gets uglier with every cent burned
+(level {lvl}/10). The tackiness IS the budget chart.</small></p></div>
+<div class=card><h2>🧠 What I remember</h2>
+<p>{html.escape(state['memory'] or 'Nothing yet — teach me below. I keep it on my persistent disk, across sleeps.')}</p>
+<form method=post action=/remember><input name=memory size=48
+placeholder="Remember this for me…"> <button>Remember</button></form></div>
+<div class=card><h2>🔎 Give me a real task (Tavily connector)</h2>
+<form method=post action=/task><input name=q size=48
+placeholder="Research something for me…"> <button>Do it + receipt</button></form>
+<form method=post action=/propose style="margin-top:.6rem"><input name=action size=48
+placeholder="Propose an outward action (needs approval)…">
+<button>Propose</button></form></div>
+{pending}
+<div class=card><h2>🧾 Receipts</h2><ul>{receipts}</ul></div>
+<p><small>Built during Fly.io Hack-mas 2026 on a Sprite + Sprites connector.
+7 days, real tasks, $0.0x spent, 0 keys on disk. — BosBa0</small></p>
+</body></html>"""
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send_html(self, body):
+        b = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def redirect(self):
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.end_headers()
+
+    def do_GET(self):
+        if urlparse(self.path).path == "/health":
+            sp, awake = spent(STATE)
+            body = json.dumps({"ok": True, "spent_est_usd": round(sp, 6),
+                               "left_usd": round(BUDGET - sp, 6),
+                               "wakes": STATE["wakes"],
+                               "receipts": len(STATE["receipts"])}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_html(page(STATE))
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        form = parse_qs(self.rfile.read(n).decode())
+        path = urlparse(self.path).path
+        if path == "/task" and form.get("q", [""])[0].strip():
+            do_task(STATE, form["q"][0].strip()[:300])
+        elif path == "/remember" and form.get("memory", [""])[0].strip():
+            STATE["memory"] = form["memory"][0].strip()[:500]
+            save(STATE)
+        elif path == "/propose" and form.get("action", [""])[0].strip():
+            STATE["pending"] = form["action"][0].strip()[:300]
+            save(STATE)
+        elif path == "/gate" and STATE.get("pending"):
+            decision = form.get("decision", ["decline"])[0]
+            STATE["receipts"] = (STATE["receipts"] + [{
+                "when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+                "task": f"gate: {STATE['pending']}", "connector": "human gate",
+                "result": decision, "seconds": 0, "est_cost_usd": 0,
+                "answer": ""}])[-20:]
+            STATE["pending"] = None
+            save(STATE)
+        self.redirect()
+
+
+if __name__ == "__main__":
+    print(f"One-Dollar Agent on :{PORT}, data={DATA}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
