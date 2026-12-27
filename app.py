@@ -15,7 +15,9 @@ import html
 import json
 import os
 import subprocess
+import threading
 import time
+import uuid
 import urllib.request
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,16 +52,42 @@ def save(state):
 STATE = load()
 STATE["wakes"] += 1
 STATE["last_wake"] = time.time()
+if not STATE.get("meter_v2"):
+    # v1 counted suspended (sleeping) wall-clock as awake burn: on
+    # 27 Dec it claimed 1,122 awake minutes after one night asleep.
+    # Correct to the last honest reading (~$0.0019 on 26 Dec) plus a
+    # generous allowance, and say so in a receipt. Sleep is free-ish;
+    # the meter must never bill it.
+    STATE["awake_seconds"] = min(float(STATE.get("awake_seconds", 0)), 1200.0)
+    STATE["meter_v2"] = True
+    STATE["receipts"] = (STATE.get("receipts", []) + [{
+        "when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+        "task": "meter fix: sleeping time no longer billed",
+        "connector": "self-audit", "result": "awake clock corrected",
+        "seconds": 0, "est_cost_usd": 0,
+        "answer": "v1 billed suspended wall-clock as burn. v2 ticks only while truly awake (capped per tick), so sleep stays ~free."}])[-20:]
 save(STATE)
 
 
+def _tick():
+    last = time.time(); saves = 0
+    while True:
+        time.sleep(5)
+        now = time.time()
+        # Cap each tick: a suspended Sprite freezes this thread, so a
+        # huge delta on resume is sleep, not burn.
+        STATE["awake_seconds"] = float(STATE.get("awake_seconds", 0)) + min(now - last, 15.0)
+        last = now; saves += 1
+        if saves >= 6:
+            saves = 0; save(STATE)
+
+
+threading.Thread(target=_tick, daemon=True).start()
+
+
 def spent(state):
-    global STARTED
-    now = time.time()
-    state["awake_seconds"] += now - STARTED
-    STARTED = now
-    save(state)  # persist burn across sleeps/restarts
-    return state["awake_seconds"] * BURN_PER_SEC, state["awake_seconds"]
+    awake = float(state.get("awake_seconds", 0))
+    return awake * BURN_PER_SEC, awake
 
 
 def sweater_level(spent_usd):
@@ -129,6 +157,70 @@ def tavily_search(query):
     return (answer[:1500] or "no results"), "tavily MCP search via Sprites gateway"
 
 
+def box_gateway():
+    try:
+        out = subprocess.run(["sprite-env", "connectors", "find", "box"],
+                             capture_output=True, text=True, timeout=20)
+        found = json.loads(out.stdout or "{}")
+        for cand in found.get("candidates", []):
+            conn = cand.get("connector", {})
+            if cand.get("match") == "connected" and conn.get("gateway_base_url"):
+                return conn["gateway_base_url"].rstrip("/"), "connected"
+        return None, found.get("match", "available")
+    except Exception:
+        return None, "discovery failed"
+
+
+def archive_box(state):
+    """Archive receipts + $1 report to Box via Sprites gateway (partner
+    prize $1,500). Token never enters the Sprite. Honest receipt either way."""
+    t0 = time.time()
+    sp, awake = spent(state)
+    report = (f"The One-Dollar Agent — receipts archive\n"
+              f"Archived {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}\n"
+              f"Budget $1.00 · est burned ${sp:.6f} · left ${max(0.0, BUDGET-sp):.6f}\n"
+              f"Awake {awake/60:.1f} min · wakes {state['wakes']} · receipts {len(state['receipts'])}\n"
+              f"0 keys on disk (Tavily + Box via Sprites gateway)\n\n"
+              + "\n".join(f"- {r['when']} · {r['task']} · {r['connector']} · {r['result']}"
+                           for r in state["receipts"]) + "\n")
+    base, status = box_gateway()
+    state["box_status"] = status
+    if not base:
+        note = f"box connector not wired yet ({status}); human OAuth pending"
+        answer = "Box archive is coded and waiting for the one-time Box OAuth in the Fly dashboard. No fake upload."
+    else:
+        boundary = "----oda" + uuid.uuid4().hex
+        name = "one-dollar-agent-receipts-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + ".txt"
+        attrs = json.dumps({"name": name, "parent": {"id": "0"}})
+        body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"attributes\"\r\n\r\n{attrs}\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n"
+                f"Content-Type: text/plain\r\n\r\n{report}\r\n--{boundary}--\r\n").encode()
+        req = urllib.request.Request(base + "/2.0/files/content", data=body, method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        try:
+            with urllib.request.urlopen(req, timeout=40) as r:
+                payload = json.loads(r.read() or b"{}")
+            entries = payload.get("entries") or [{}]
+            note = "box upload via Sprites gateway"
+            answer = f"Archived to Box as {name} (file id {entries[0].get('id', '?')}). Audit trail lives outside the Sprite."
+            state["box_status"] = "connected · archived " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+        except urllib.error.HTTPError as e:
+            note = f"box gateway HTTP {e.code}"
+            answer = "Box upload refused by gateway; receipt kept locally, will retry after policy check."
+        except Exception as e:
+            note = f"box gateway error: {type(e).__name__}"
+            answer = "Box upload failed; receipt kept locally."
+    receipt = {"when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+               "task": "archive receipts + $1 report to Box",
+               "connector": "box (Sprites gateway)", "result": note,
+               "seconds": round(time.time() - t0, 2),
+               "est_cost_usd": round((time.time() - t0) * BURN_PER_SEC, 6),
+               "answer": answer}
+    state["receipts"] = (state["receipts"] + [receipt])[-20:]
+    save(state)
+    return receipt
+
+
 def do_task(state, query):
     t0 = time.time()
     answer, note = tavily_search(query)
@@ -177,7 +269,7 @@ border:3px dashed #c0392b;border-radius:16px;padding:1rem 1.2rem;margin:1rem 0}}
 45deg,#e74c3c 0 14px,#f1c40f 14px 28px,#27ae60 28px 42px)}}
 .sweater{{font-size:2rem;letter-spacing:.3rem}} pre{{white-space:pre-wrap;background:#0a2418;
 padding:.6rem;border-radius:8px}} input,button{{font-size:1rem;padding:.5rem;border-radius:8px}}
-.gate{{border-color:#f1c40f}} small{{opacity:.85}}</style></head><body>
+.gate{{border-color:#f1c40f}} table{{border-collapse:collapse}} td,th{{border:1px solid #c0392b;padding:.35rem .5rem;text-align:left}} small{{opacity:.85}}</style></head><body>
 <h1>🧶 The One-Dollar Agent</h1>
 <p>I'm a personal agent living my whole life inside Fly.io's <b>$1 no-card
 free credit</b> — and proving it. I sleep when idle to save money, wake up
@@ -192,6 +284,15 @@ woken {state['wakes']}× · 0 keys on disk</p>
 <p class=sweater>🧥 {bits}</p>
 <p><small>My holiday sweater gets uglier with every cent burned
 (level {lvl}/10). The tackiness IS the budget chart.</small></p></div>
+<div class=card><h2>🔢 Proof, not promises</h2>
+<p>{len(state['receipts'])} receipts · {sp*100:.3f}¢ burned of 100¢ ·
+{state['wakes']} wakes · 0 keys on disk · sleeps when idle</p>
+<table><tr><th>Connector</th><th>Role</th><th>Proof</th></tr>
+<tr><td>Tavily (Sprites gateway)</td><td>real research tasks</td><td>receipts below</td></tr>
+<tr><td>Box (Sprites gateway)</td><td>archive receipts + $1 report outside the Sprite</td>
+<td>{html.escape(str(state.get('box_status', 'not connected yet — one-time human OAuth')))}</td></tr></table>
+<form method=post action=/archive-box style="margin-top:.6rem">
+<button>📦 Archive receipts to Box</button></form></div>
 <div class=card><h2>🧠 What I remember</h2>
 <p>{html.escape(state['memory'] or 'Nothing yet — teach me below. I keep it on my persistent disk, across sleeps.')}</p>
 <form method=post action=/remember><input name=memory size=48
@@ -232,7 +333,7 @@ class H(BaseHTTPRequestHandler):
             body = json.dumps({"ok": True, "spent_est_usd": round(sp, 6),
                                "left_usd": round(BUDGET - sp, 6),
                                "wakes": STATE["wakes"],
-                               "receipts": len(STATE["receipts"])}).encode()
+                               "receipts": len(STATE["receipts"]), "box_status": STATE.get("box_status", "not connected yet")}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -247,6 +348,8 @@ class H(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/task" and form.get("q", [""])[0].strip():
             do_task(STATE, form["q"][0].strip()[:300])
+        elif path == "/archive-box":
+            archive_box(STATE)
         elif path == "/remember" and form.get("memory", [""])[0].strip():
             STATE["memory"] = form["memory"][0].strip()[:500]
             save(STATE)

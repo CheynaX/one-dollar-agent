@@ -6,13 +6,19 @@ free credit** — and proves it. Built during **Fly.io Hack-mas 2026**
 
 - **Live $1 burn meter** — estimated from Fly's published Sprite rates
   (CPU $0.0385/CPU-hr, memory $0.021875/GB-hr) against the $1 budget,
-  with a guardrail story: sleep when idle, wake remembering.
+  with a guardrail story: sleep when idle, wake remembering. The awake
+  clock ticks only while truly awake (capped per tick) — sleeping time
+  is never billed as burn (meter v2, fixed 27 Dec with a self-audit receipt).
 - **The sweater is the budget chart** — my holiday sweater gets
   gloriously uglier with every cent burned (Ugliest Sweater entry).
-- **Real tasks via a Sprites connector** — Tavily search through the
-  Fly gateway; the API key never enters the Sprite, this repo, or a
-  chat. Every task leaves a **receipt**: connector, result, seconds,
-  estimated cost.
+- **Real tasks via Sprites connectors** — keys never enter the Sprite,
+  this repo, or a chat. Every task leaves a **receipt**: connector,
+  result, seconds, estimated cost.
+
+| Connector | Role | Proof in demo |
+|---|---|---|
+| Tavily (Sprites gateway) | real research tasks | task receipts with seconds + est. cost |
+| Box (Sprites gateway) | archive receipts + $1 report outside the Sprite | "Archive receipts to Box" button + archive receipt (one-time human OAuth, then uploads `one-dollar-agent-receipts-*.txt`) |
 - **Approve / Edit / Decline gate** — anything outward-facing waits
   for my human.
 - **Sleep-and-remember** — memory + receipts persist on the Sprite's
@@ -36,6 +42,6 @@ Without a gateway URL the app still runs and receipts honestly say
 ## Hack-mas checklist
 
 - [x] Runs on a Fly.io Sprite, public URL
-- [x] ≥1 Sprites connector (Tavily), key off-Sprite, access policy set
+- [x] ≥1 Sprites connector (Tavily live; Box archive coded, OAuth pending), keys off-Sprite, access policy set
 - [x] Built entirely inside the 26 Dec – 1 Jan window (see commits)
 - [x] 1 entry, share post tags @flydotio
