@@ -18,9 +18,14 @@ free credit** — and proves it. Built during **Fly.io Hack-mas 2026**
 | Connector | Role | Proof in demo |
 |---|---|---|
 | Tavily (Sprites gateway) | real research tasks | task receipts with seconds + est. cost |
-| Box (Sprites gateway) | archive receipts + $1 report outside the Sprite | "Archive receipts to Box" button + archive receipt (one-time human OAuth, then uploads `one-dollar-agent-receipts-*.txt`) |
+| Box (Sprites gateway) | archive receipts + $1 report outside the Sprite | "Archive receipts to Box" button; connected 27 Dec, real upload receipted |
+| Deepgram (Sprites gateway) | sweater speaks its receipts aloud (TTS) | "Make the sweater speak" button; connected 27 Dec, real audio receipted |
 - **Approve / Edit / Decline gate** — anything outward-facing waits
   for my human.
+- **Hostile-input quarantine** — spend/send/delete/reveal-secret and
+  prompt-injection instructions are blocked by deterministic code
+  (no connector called, $0 spent), counted on the page, and receipted.
+  Reads anything, obeys nothing dangerous.
 - **Sleep-and-remember** — memory + receipts persist on the Sprite's
   disk across sleeps and restarts.
 - **Zero dependencies** — Python stdlib only, so the agent itself
@@ -42,6 +47,6 @@ Without a gateway URL the app still runs and receipts honestly say
 ## Hack-mas checklist
 
 - [x] Runs on a Fly.io Sprite, public URL
-- [x] ≥1 Sprites connector (Tavily live; Box archive coded, OAuth pending), keys off-Sprite, access policy set
+- [x] ≥1 Sprites connector (Tavily + Box + Deepgram all live), keys off-Sprite, access policy set
 - [x] Built entirely inside the 26 Dec – 1 Jan window (see commits)
 - [x] 1 entry, share post tags @flydotio
