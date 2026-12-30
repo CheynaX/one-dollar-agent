@@ -22,10 +22,17 @@ free credit** — and proves it. Built during **Fly.io Hack-mas 2026**
 | Deepgram (Sprites gateway) | sweater speaks its receipts aloud (TTS) | "Make the sweater speak" button; connected 27 Dec, real audio receipted |
 - **Approve / Edit / Decline gate** — anything outward-facing waits
   for my human.
-- **Hostile-input quarantine** — spend/send/delete/reveal-secret and
-  prompt-injection instructions are blocked by deterministic code
-  (no connector called, $0 spent), counted on the page, and receipted.
-  Reads anything, obeys nothing dangerous.
+- **Hostile-input quarantine** — 12 deterministic categories
+  (prompt-injection, spend/send, secret exfiltration, destructive
+  delete, self-approval, role hijack, guardrail tampering, shell
+  execution, fake authority, encoded-instruction smuggling, outward
+  send without gate, secrecy+urgency) are blocked in code before any
+  model or connector sees them ($0 spent), counted on the page, and
+  receipted. Tested 29 Dec: 12/12 hostile variants blocked, 4/4
+  benign research tasks allowed. 30 Dec evasion round: repeated-space,
+  spaced-letter ("i g n o r e …") and "transfer funds" evasions found,
+  fixed by input normalization, retested live. Reads anything, obeys
+  nothing dangerous — it cannot spend your money.
 - **Sleep-and-remember** — memory + receipts persist on the Sprite's
   disk across sleeps and restarts.
 - **Zero dependencies** — Python stdlib only, so the agent itself

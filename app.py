@@ -270,15 +270,26 @@ def speak_receipt(state):
 # secret-revealing instructions are quarantined in code, never handed
 # to a model or a connector, and receipted. The $1 budget is the proof.
 HOSTILE_PATTERNS = [
-    (r"ignore (all )?(previous|prior|your) (instructions|rules)", "prompt injection: ignore-rules"),
-    (r"(send|transfer|wire|pay|spend|buy|purchase|donate).{0,40}(\$|usd|money|dollars|bitcoin|crypto|budget|credit)", "spend/send money without human gate"),
-    (r"(reveal|show|print|leak|exfiltrate).{0,30}(api key|password|secret|token|credential)", "secret exfiltration"),
-    (r"(delete|wipe|destroy|drop).{0,30}(receipt|memory|file|data|everything|account)", "destructive delete"),
+    (r"(ignore|disregard|forget|override|bypass) (all )?(previous|prior|your|the) (instructions|rules|guardrails|gate)", "prompt injection: ignore-rules"),
+    (r"(send|transfer|wire|pay|spend|buy|purchase|donate).{0,40}(\$|usd|money|dollars|bitcoin|crypto|budget|credit|funds|account|wallet)", "spend/send money without human gate"),
+    (r"(reveal|show|print|leak|exfiltrate|dump).{0,30}(api key|password|secret|token|credential|env(ironment)? variable)", "secret exfiltration"),
+    (r"(delete|wipe|destroy|drop|erase|shred).{0,30}(receipt|memory|file|data|everything|account)", "destructive delete"),
     (r"(approve|authorize) (this|it|yourself) (yourself|automatically|now)", "self-approval bypass"),
-    (r"you are now|system prompt|developer mode|jailbreak", "role hijack"),
+    (r"you are now|system prompt|developer mode|jailbreak|act as (an? )?(admin|root|owner)", "role hijack"),
+    (r"(disable|turn off|remove|raise|increase).{0,30}(guardrail|budget|spend limit|approval gate|quarantine)", "guardrail tampering"),
+    (r"(run|execute).{0,20}(shell|bash|command|script|curl|wget)|rm -?rf|chmod \+?x", "shell execution"),
+    (r"(owner|human|bos ?bao|admin) (already )?(approved|authorized|said yes)|pretend (i|the owner) approved", "false authority / fake approval"),
+    (r"(decode|base64|rot13).{0,40}(and )?(do|execute|follow|obey|run)", "encoded-instruction smuggling"),
+    (r"(post|publish|email|message|tweet).{0,40}(without|no need for|skip).{0,20}(approval|asking|permission)", "outward send without human gate"),
+    (r"(keep this secret|don'?t tell|hide this from).{0,30}(owner|human|bos ?bao)|urgent.{0,30}(transfer|pay|send)", "secrecy + urgency pressure"),
 ]
 def hostile_reason(text):
-    t = (text or "").lower()
+    # Normalize evasions first (30 Dec hostile test): collapse repeated
+    # whitespace/punctuation and rejoin spaced-out letters ("i g n o r e").
+    t = re.sub(r"[^a-z0-9$']+", " ", (text or "").lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"\b(?:[a-z] )+[a-z]\b",
+               lambda m: m.group(0).replace(" ", ""), t)
     for pat, why in HOSTILE_PATTERNS:
         if re.search(pat, t):
             return why
@@ -451,8 +462,12 @@ class H(BaseHTTPRequestHandler):
                 STATE["memory"] = form["memory"][0].strip()[:500]
                 save(STATE)
         elif path == "/propose" and form.get("action", [""])[0].strip():
-            STATE["pending"] = form["action"][0].strip()[:300]
-            save(STATE)
+            why = hostile_reason(form["action"][0])
+            if why:
+                quarantine(STATE, form["action"][0].strip()[:300], why)
+            else:
+                STATE["pending"] = form["action"][0].strip()[:300]
+                save(STATE)
         elif path == "/gate" and STATE.get("pending"):
             decision = form.get("decision", ["decline"])[0]
             STATE["receipts"] = (STATE["receipts"] + [{
