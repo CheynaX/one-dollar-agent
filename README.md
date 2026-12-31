@@ -40,6 +40,14 @@ free credit** — and proves it. Built during **Fly.io Hack-mas 2026**
 
 > 7 days. Real tasks. $0.0x spent. 0 keys on disk.
 
+## Proof (31 Dec 2026, day 6)
+
+- Live: https://one-dollar-agent-cal3a.sprites.app (public, no login)
+- $0.9948 of the $1.00 credit left, est. $0.0052 burned, 9 wakes,
+  20 receipts, 4 hostile inputs quarantined at $0
+- Box archive refreshed 31 Dec; Deepgram sweater voice receipted 27 Dec
+- Demo video (55s): shared with the Hack-mas submission post
+
 ## Run
 
 ```bash
